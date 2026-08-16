@@ -1,0 +1,459 @@
+-- made by znx
+
+if not game:IsLoaded() then game.Loaded:Wait() end
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+local Lighting = game:GetService("Lighting")
+local TeleportService = game:GetService("TeleportService")
+local VirtualUser = game:GetService("VirtualUser")
+local Camera = workspace.CurrentCamera
+local LP = Players.LocalPlayer
+
+local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
+
+local Window = Rayfield:CreateWindow({
+	Name = "VoidPath V2 | SCP",
+	Icon = 0,
+	LoadingTitle = "VoidPath V2",
+	LoadingSubtitle = "by znx",
+	Theme = "Dark",
+	ToggleUIKeybind = "K",
+	ConfigurationSaving = { Enabled = true, FolderName = "VoidPath", FileName = "V2" }
+})
+
+local CombatTab  = Window:CreateTab("Combat",   "crosshair")
+local CharTab    = Window:CreateTab("Character", "user")
+local ESPTab     = Window:CreateTab("ESP",       "eye")
+local MiscTab    = Window:CreateTab("Misc",      "settings")
+
+-- State
+local cfg = {
+	aimbot      = false,
+	fovRadius   = 100,
+	fovVisible  = true,
+	teamCheck   = false,
+	aimSpeed    = 0.8,
+	hitbox      = false,
+	headSize    = 1.5,
+	torsoSize   = 1.3,
+	noclip      = false,
+	speed       = false,
+	speedVal    = 16,
+	jump        = false,
+	jumpVal     = 50,
+	fullbright  = false,
+	antiRagdoll = false,
+	antiAfk     = true,
+	espBox      = false,
+	espChams    = false,
+	espHealth   = false,
+	espSkeleton = false,
+	espDist     = 500,
+}
+
+local origSizes = {}
+
+-- FOV
+local fovCircle = Drawing.new("Circle")
+fovCircle.Visible  = false
+fovCircle.Radius   = cfg.fovRadius
+fovCircle.Color    = Color3.fromRGB(255, 0, 0)
+fovCircle.Thickness = 2
+fovCircle.NumSides = 50
+fovCircle.Filled   = false
+
+-- Highlight
+local aimHighlight = Instance.new("Highlight")
+aimHighlight.FillColor         = Color3.fromRGB(255, 0, 0)
+aimHighlight.OutlineColor      = Color3.fromRGB(255, 0, 0)
+aimHighlight.FillTransparency  = 0.3
+aimHighlight.OutlineTransparency = 0
+aimHighlight.DepthMode         = Enum.HighlightDepthMode.AlwaysOnTop
+
+local lockedTarget = nil
+
+-- Aimbot
+local function getBestTarget()
+	local center = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+	local best, bestDist = nil, cfg.fovRadius
+	for _, p in pairs(Players:GetPlayers()) do
+		if p == LP or not p.Character then continue end
+		if cfg.teamCheck and p.Team == LP.Team then continue end
+		local hrp = p.Character:FindFirstChild("HumanoidRootPart")
+		if not hrp then continue end
+		local screen, onScreen = Camera:WorldToViewportPoint(hrp.Position)
+		if not onScreen then continue end
+		local dist = (center - Vector2.new(screen.X, screen.Y)).Magnitude
+		if dist < bestDist then bestDist = dist; best = p end
+	end
+	return best
+end
+
+-- Hitbox
+local function applyHitbox()
+	for _, p in pairs(Players:GetPlayers()) do
+		if p == LP or not p.Character then continue end
+		local head = p.Character:FindFirstChild("Head")
+		if head then
+			if not origSizes[head] then origSizes[head] = head.Size end
+			head.Size = origSizes[head] * cfg.headSize
+			head.CanCollide = false
+		end
+		local torso = p.Character:FindFirstChild("UpperTorso") or p.Character:FindFirstChild("Torso")
+		if torso then
+			if not origSizes[torso] then origSizes[torso] = torso.Size end
+			torso.Size = origSizes[torso] * cfg.torsoSize
+			torso.CanCollide = false
+		end
+	end
+end
+
+local function resetHitbox()
+	for part, size in pairs(origSizes) do
+		if part and part.Parent then part.Size = size end
+	end
+	origSizes = {}
+end
+
+-- ESP Drawings pool
+local espPool = {}
+
+local function getLine()
+	local l = Drawing.new("Line")
+	l.Visible   = false
+	l.Thickness = 1.5
+	return l
+end
+
+local function getSquare()
+	local s = Drawing.new("Square")
+	s.Visible = false
+	s.Filled  = false
+	s.Thickness = 1.5
+	return s
+end
+
+local BONE_PAIRS = {
+	{"Head", "UpperTorso"}, {"UpperTorso", "LowerTorso"},
+	{"UpperTorso", "LeftUpperArm"}, {"LeftUpperArm", "LeftLowerArm"}, {"LeftLowerArm", "LeftHand"},
+	{"UpperTorso", "RightUpperArm"}, {"RightUpperArm", "RightLowerArm"}, {"RightLowerArm", "RightHand"},
+	{"LowerTorso", "LeftUpperLeg"}, {"LeftUpperLeg", "LeftLowerLeg"}, {"LeftLowerLeg", "LeftFoot"},
+	{"LowerTorso", "RightUpperLeg"}, {"RightUpperLeg", "RightLowerLeg"}, {"RightLowerLeg", "RightFoot"},
+}
+
+-- Chams
+local function applyChams(character)
+	if not character or character:FindFirstChild("_chams") then return end
+	Instance.new("BoolValue", character).Name = "_chams"
+	for _, part in pairs(character:GetDescendants()) do
+		if part:IsA("BasePart") then
+			local h = Instance.new("SelectionBox")
+			h.Adornee   = part
+			h.Color3    = Color3.fromRGB(255, 100, 0)
+			h.SurfaceTransparency = 0.5
+			h.LineThickness = 0
+			h.Parent    = part
+		end
+	end
+end
+
+local function removeChams(character)
+	if not character then return end
+	for _, v in pairs(character:GetDescendants()) do
+		if v:IsA("SelectionBox") then v:Destroy() end
+	end
+	local tag = character:FindFirstChild("_chams")
+	if tag then tag:Destroy() end
+end
+
+-- RenderStepped: main loop
+local origLighting = {
+	Brightness = Lighting.Brightness,
+	ClockTime  = Lighting.ClockTime,
+	FogEnd     = Lighting.FogEnd,
+	Ambient    = Lighting.Ambient,
+	OutdoorAmbient = Lighting.OutdoorAmbient,
+}
+
+local noclipConn, ragdollConn, fbConn
+
+RunService.RenderStepped:Connect(function()
+	local lc = LP.Character
+	local lhrp = lc and lc:FindFirstChild("HumanoidRootPart")
+
+	-- Aimbot
+	if cfg.aimbot then
+		local center = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+		fovCircle.Position = center
+		fovCircle.Radius   = cfg.fovRadius
+		fovCircle.Visible  = cfg.fovVisible
+
+		if UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
+			if not lockedTarget or not lockedTarget.Character then
+				lockedTarget = getBestTarget()
+				if lockedTarget then
+					aimHighlight.Adornee = lockedTarget.Character
+					aimHighlight.Parent  = lockedTarget.Character
+				end
+			end
+			if lockedTarget and lockedTarget.Character then
+				local part = lockedTarget.Character:FindFirstChild("Head")
+				if part then
+					local cpos = Camera.CFrame.Position
+					Camera.CFrame = Camera.CFrame:Lerp(CFrame.new(cpos, part.Position), cfg.aimSpeed)
+				end
+			end
+		else
+			if lockedTarget then
+				aimHighlight.Parent  = nil
+				aimHighlight.Adornee = nil
+				lockedTarget = nil
+			end
+		end
+	else
+		fovCircle.Visible = false
+	end
+
+	-- Speed
+	if cfg.speed and lc and lhrp then
+		local hum = lc:FindFirstChildWhichIsA("Humanoid")
+		if hum and hum.MoveDirection.Magnitude > 0 then
+			lhrp.Velocity = hum.MoveDirection * cfg.speedVal + Vector3.new(0, lhrp.Velocity.Y, 0)
+		end
+	end
+
+	-- ESP
+	local allLines = {}
+	for _, pool in pairs(espPool) do
+		for _, d in pairs(pool) do
+			d.Visible = false
+			table.insert(allLines, d)
+		end
+	end
+
+	if cfg.espBox or cfg.espSkeleton or cfg.espHealth then
+		local lineIdx = 1
+		local function nextLine()
+			local l = allLines[lineIdx]
+			if not l then
+				l = getLine()
+				table.insert(allLines, l)
+			end
+			lineIdx = lineIdx + 1
+			return l
+		end
+
+		for _, p in pairs(Players:GetPlayers()) do
+			if p == LP or not p.Character or not lhrp then continue end
+			local char = p.Character
+			local hrp  = char:FindFirstChild("HumanoidRootPart")
+			local head = char:FindFirstChild("Head")
+			if not hrp or not head then continue end
+
+			local dist = (lhrp.Position - hrp.Position).Magnitude
+			if dist > cfg.espDist then continue end
+
+			local headScreen, headOn = Camera:WorldToViewportPoint(head.Position)
+			local footScreen, footOn = Camera:WorldToViewportPoint(hrp.Position)
+			if not headOn or not footOn then continue end
+
+			local h = math.abs(footScreen.Y - headScreen.Y)
+			local w = h * 0.45
+			local color = Color3.fromRGB(255, 50, 50)
+
+			-- Box
+			if cfg.espBox then
+				local tx = headScreen.X - w / 2
+				local ty = headScreen.Y
+				local cl = h / 4
+				local corners = {
+					{Vector2.new(tx, ty),           Vector2.new(tx + cl, ty),       Vector2.new(tx, ty + cl)},
+					{Vector2.new(tx + w, ty),        Vector2.new(tx + w - cl, ty),   Vector2.new(tx + w, ty + cl)},
+					{Vector2.new(tx, ty + h),        Vector2.new(tx + cl, ty + h),   Vector2.new(tx, ty + h - cl)},
+					{Vector2.new(tx + w, ty + h),    Vector2.new(tx + w - cl, ty + h), Vector2.new(tx + w, ty + h - cl)},
+				}
+				for _, c in pairs(corners) do
+					local l1 = nextLine(); l1.From = c[1]; l1.To = c[2]; l1.Color = color; l1.Thickness = 2; l1.Visible = true
+					local l2 = nextLine(); l2.From = c[1]; l2.To = c[3]; l2.Color = color; l2.Thickness = 2; l2.Visible = true
+				end
+
+				-- Health bar
+				if cfg.espHealth then
+					local hum = char:FindFirstChildWhichIsA("Humanoid")
+					if hum then
+						local pct = hum.Health / math.max(hum.MaxHealth, 1)
+						local bx = tx - 8
+						local bg = nextLine()
+						bg.From = Vector2.new(bx, ty); bg.To = Vector2.new(bx, ty + h)
+						bg.Color = Color3.fromRGB(60, 0, 0); bg.Thickness = 4; bg.Visible = true
+						local bar = nextLine()
+						bar.From = Vector2.new(bx, ty + h); bar.To = Vector2.new(bx, ty + h - (h * pct))
+						bar.Color = Color3.fromRGB(0, 255, 0); bar.Thickness = 4; bar.Visible = true
+					end
+				end
+			end
+
+			-- Skeleton
+			if cfg.espSkeleton then
+				for _, pair in pairs(BONE_PAIRS) do
+					local p1 = char:FindFirstChild(pair[1])
+					local p2 = char:FindFirstChild(pair[2])
+					if p1 and p2 then
+						local s1, on1 = Camera:WorldToViewportPoint(p1.Position)
+						local s2, on2 = Camera:WorldToViewportPoint(p2.Position)
+						if on1 and on2 then
+							local l = nextLine()
+							l.From = Vector2.new(s1.X, s1.Y)
+							l.To   = Vector2.new(s2.X, s2.Y)
+							l.Color = Color3.fromRGB(255, 255, 255)
+							l.Thickness = 1.5
+							l.Visible = true
+						end
+					end
+				end
+			end
+		end
+
+		espPool = {allLines}
+	end
+end)
+
+RunService.Heartbeat:Connect(function()
+	-- Hitbox
+	if cfg.hitbox then applyHitbox() end
+
+	-- Noclip
+	if cfg.noclip and LP.Character then
+		for _, p in pairs(LP.Character:GetDescendants()) do
+			if p:IsA("BasePart") then p.CanCollide = false end
+		end
+	end
+
+	-- Anti-ragdoll
+	if cfg.antiRagdoll and LP.Character then
+		local rag = LP.Character:FindFirstChild("Ragdoll")
+		if rag then rag:Destroy() end
+	end
+end)
+
+-- Jump
+UserInputService.JumpRequest:Connect(function()
+	if not cfg.jump or not LP.Character then return end
+	local hrp = LP.Character:FindFirstChild("HumanoidRootPart")
+	local hum = LP.Character:FindFirstChildWhichIsA("Humanoid")
+	if hrp and hum then
+		hum:ChangeState(Enum.HumanoidStateType.Freefall)
+		task.wait(0.02)
+		hrp.Velocity = Vector3.new(hrp.Velocity.X, cfg.jumpVal, hrp.Velocity.Z)
+	end
+end)
+
+-- Anti-AFK
+LP.Idled:Connect(function()
+	if not cfg.antiAfk then return end
+	VirtualUser:Button2Down(Vector2.new(0,0), Camera.CFrame)
+	task.wait(1)
+	VirtualUser:Button2Up(Vector2.new(0,0), Camera.CFrame)
+end)
+
+-- Chams on spawn
+Players.PlayerAdded:Connect(function(p)
+	p.CharacterAdded:Connect(function(c)
+		task.wait(0.5)
+		if cfg.espChams then applyChams(c) end
+	end)
+end)
+
+-- UI: Combat
+CombatTab:CreateSection("Aimbot")
+CombatTab:CreateToggle({ Name = "Aimbot", CurrentValue = false, Flag = "aimbot", Callback = function(v) cfg.aimbot = v end })
+CombatTab:CreateToggle({ Name = "Show FOV", CurrentValue = true, Flag = "fovVisible", Callback = function(v) cfg.fovVisible = v end })
+CombatTab:CreateToggle({ Name = "Team Check", CurrentValue = false, Flag = "teamCheck", Callback = function(v) cfg.teamCheck = v end })
+CombatTab:CreateSlider({ Name = "FOV Radius", Range = {20, 300}, Increment = 10, CurrentValue = 100, Flag = "fovRadius", Callback = function(v) cfg.fovRadius = v end })
+CombatTab:CreateSlider({ Name = "Aim Speed", Range = {0.1, 1}, Increment = 0.05, CurrentValue = 0.8, Flag = "aimSpeed", Callback = function(v) cfg.aimSpeed = v end })
+
+CombatTab:CreateSection("Hitbox")
+CombatTab:CreateToggle({ Name = "Hitbox Expander", CurrentValue = false, Flag = "hitbox", Callback = function(v)
+	cfg.hitbox = v
+	if not v then resetHitbox() end
+end })
+CombatTab:CreateSlider({ Name = "Head Size", Range = {1, 3}, Increment = 0.1, CurrentValue = 1.5, Flag = "headSize", Callback = function(v) cfg.headSize = v end })
+CombatTab:CreateSlider({ Name = "Torso Size", Range = {1, 2.5}, Increment = 0.1, CurrentValue = 1.3, Flag = "torsoSize", Callback = function(v) cfg.torsoSize = v end })
+
+-- UI: Character
+CharTab:CreateSection("Movement")
+CharTab:CreateToggle({ Name = "Noclip", CurrentValue = false, Flag = "noclip", Callback = function(v) cfg.noclip = v end })
+CharTab:CreateToggle({ Name = "Speed", CurrentValue = false, Flag = "speed", Callback = function(v) cfg.speed = v end })
+CharTab:CreateSlider({ Name = "Speed Value", Range = {16, 150}, Increment = 5, CurrentValue = 16, Flag = "speedVal", Callback = function(v) cfg.speedVal = v end })
+CharTab:CreateToggle({ Name = "Jump", CurrentValue = false, Flag = "jump", Callback = function(v) cfg.jump = v end })
+CharTab:CreateSlider({ Name = "Jump Power", Range = {20, 250}, Increment = 10, CurrentValue = 50, Flag = "jumpVal", Callback = function(v) cfg.jumpVal = v end })
+
+CharTab:CreateSection("Misc")
+CharTab:CreateToggle({ Name = "Fullbright", CurrentValue = false, Flag = "fullbright", Callback = function(v)
+	cfg.fullbright = v
+	if v then
+		fbConn = RunService.RenderStepped:Connect(function()
+			Lighting.Brightness = 2; Lighting.ClockTime = 12
+			Lighting.FogEnd = 1e10
+			Lighting.Ambient = Color3.new(1,1,1)
+			Lighting.OutdoorAmbient = Color3.new(1,1,1)
+		end)
+	else
+		if fbConn then fbConn:Disconnect() end
+		Lighting.Brightness = origLighting.Brightness
+		Lighting.ClockTime  = origLighting.ClockTime
+		Lighting.FogEnd     = origLighting.FogEnd
+		Lighting.Ambient    = origLighting.Ambient
+		Lighting.OutdoorAmbient = origLighting.OutdoorAmbient
+	end
+end })
+CharTab:CreateToggle({ Name = "Anti-Ragdoll", CurrentValue = false, Flag = "antiRagdoll", Callback = function(v) cfg.antiRagdoll = v end })
+
+-- UI: ESP
+ESPTab:CreateSection("ESP")
+ESPTab:CreateToggle({ Name = "Box ESP", CurrentValue = false, Flag = "espBox", Callback = function(v) cfg.espBox = v end })
+ESPTab:CreateToggle({ Name = "Skeleton", CurrentValue = false, Flag = "espSkeleton", Callback = function(v) cfg.espSkeleton = v end })
+ESPTab:CreateToggle({ Name = "Health Bar", CurrentValue = false, Flag = "espHealth", Callback = function(v) cfg.espHealth = v end })
+ESPTab:CreateToggle({ Name = "Chams", CurrentValue = false, Flag = "espChams", Callback = function(v)
+	cfg.espChams = v
+	for _, p in pairs(Players:GetPlayers()) do
+		if p ~= LP and p.Character then
+			if v then applyChams(p.Character) else removeChams(p.Character) end
+		end
+	end
+end })
+ESPTab:CreateSlider({ Name = "Max Distance", Range = {50, 1000}, Increment = 50, CurrentValue = 500, Flag = "espDist", Callback = function(v) cfg.espDist = v end })
+
+-- UI: Misc
+MiscTab:CreateSection("Server")
+MiscTab:CreateButton({ Name = "Rejoin", Callback = function()
+	TeleportService:Teleport(game.PlaceId, LP)
+end })
+MiscTab:CreateButton({ Name = "Server Hop", Callback = function()
+	local placeId = game.PlaceId
+	local jobId   = game.JobId
+	local cursor  = ""
+	local found   = nil
+	repeat
+		local url = ("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Desc&limit=100%s"):format(placeId, cursor ~= "" and "&cursor="..cursor or "")
+		local ok, res = pcall(function() return HttpService:JSONDecode(game:HttpGet(url)) end)
+		if ok and res and res.data then
+			for _, s in pairs(res.data) do
+				if s.id ~= jobId and s.playing < s.maxPlayers then found = s.id; break end
+			end
+			cursor = res.nextPageCursor or ""
+		else break end
+	until found or cursor == ""
+	if found then TeleportService:TeleportToPlaceInstance(placeId, found, LP) end
+end })
+
+MiscTab:CreateSection("Utilities")
+MiscTab:CreateToggle({ Name = "Anti-AFK", CurrentValue = true, Flag = "antiAfk", Callback = function(v) cfg.antiAfk = v end })
+MiscTab:CreateButton({ Name = "Delete Doors", Callback = function()
+	for _, obj in pairs(workspace:GetDescendants()) do
+		if string.lower(obj.Name):find("door") then obj:Destroy() end
+	end
+end })
